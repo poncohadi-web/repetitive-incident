@@ -1,6 +1,6 @@
 {
   "name": "Repetitive Incident",
-  "description": "Pantau pola gangguan berulang, progres solusi, dan kebutuhan eksekusi lintas area.",
+  "description": "Pantau pola gangguan berulang, progres solusi, dan kebutuhan eksekusi lintas area",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

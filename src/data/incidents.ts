@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx';
 
 export interface IncidentRow {
   id: number;
+  rowKey: string;
   area: string;
   regional: string;
   segment: string;
@@ -12,6 +13,35 @@ export interface IncidentRow {
   po: string;
   actionStatus: string;
   problem: string;
+}
+
+function buildRowKey(
+  area: string,
+  regional: string,
+  segment: string,
+  occurrenceIndex: number
+): string {
+  const source = `${area.trim().toUpperCase()}|${regional.trim().toUpperCase()}|${segment
+    .trim()
+    .toUpperCase()}|${occurrenceIndex}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x811c9dc5;
+  for (let i = 0; i < source.length; i += 1) {
+    const c = source.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + i;
+    h2 = Math.imul(h2, 0x01000193);
+  }
+  const slug = segment
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40);
+  const hex = `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0)
+    .toString(16)
+    .padStart(8, '0')}`;
+  return `row_${slug || 'seg'}_${occurrenceIndex}_${hex}`.slice(0, 128);
 }
 
 const RAW_ROWS: Array<[string, string, string, number, string, string, string, string, string, string]> = [
@@ -58,19 +88,28 @@ const RAW_ROWS: Array<[string, string, string, number, string, string, string, s
   ['AREA 3', 'EAST JAVA', 'OTN Singosari', 2, 'NNYN', '', '', '', '', ''],
 ];
 
-export const INITIAL_ROWS: IncidentRow[] = RAW_ROWS.map((r, i) => ({
-  id: i,
-  area: r[0],
-  regional: r[1],
-  segment: r[2],
-  inc: r[3],
-  quarters: r[4].replaceAll(' ', ''),
-  action: r[5],
-  category: r[6] || 'Belum tercatat',
-  po: r[7] || 'Belum tercatat',
-  actionStatus: r[8] || 'Belum tercatat',
-  problem: r[9] || 'Belum tercatat',
-}));
+export const INITIAL_ROWS: IncidentRow[] = (() => {
+  const seen = new Map<string, number>();
+  return RAW_ROWS.map((r, i) => {
+    const groupKey = `${r[0].trim().toUpperCase()}|${r[1].trim().toUpperCase()}|${r[2].trim().toUpperCase()}`;
+    const occurrence = seen.get(groupKey) ?? 0;
+    seen.set(groupKey, occurrence + 1);
+    return {
+      id: i,
+      rowKey: buildRowKey(r[0], r[1], r[2], occurrence),
+      area: r[0],
+      regional: r[1],
+      segment: r[2],
+      inc: r[3],
+      quarters: r[4].replaceAll(' ', ''),
+      action: r[5],
+      category: r[6] || 'Belum tercatat',
+      po: r[7] || 'Belum tercatat',
+      actionStatus: r[8] || 'Belum tercatat',
+      problem: r[9] || 'Belum tercatat',
+    };
+  });
+})();
 
 export function parseExcelBuffer(buffer: ArrayBuffer): IncidentRow[] {
   const book = XLSX.read(buffer, { type: 'array' });
@@ -131,6 +170,7 @@ export function parseExcelBuffer(buffer: ArrayBuffer): IncidentRow[] {
   const status = (v: string) =>
     /^closed$/i.test(v) ? 'Closed' : /^open$/i.test(v) ? 'Open' : 'Belum tercatat';
 
+  const seen = new Map<string, number>();
   const parsed = cells
     .slice(headerAt + 1)
     .filter((r) => val(r, ix.segment) && val(r, ix.regional))
@@ -139,13 +179,20 @@ export function parseExcelBuffer(buffer: ArrayBuffer): IncidentRow[] {
       if (!Number.isFinite(number) || number < 0) {
         throw new Error(`Nilai # INC 2026 tidak valid pada baris ${headerAt + i + 2}.`);
       }
+      const area = val(r, ix.area);
+      const regional = val(r, ix.regional);
+      const segment = val(r, ix.segment);
+      const groupKey = `${area.toUpperCase()}|${regional.toUpperCase()}|${segment.toUpperCase()}`;
+      const occurrence = seen.get(groupKey) ?? 0;
+      seen.set(groupKey, occurrence + 1);
       const cat = val(r, ix.category);
       const po = val(r, ix.po);
       return {
         id: i,
-        area: val(r, ix.area),
-        regional: val(r, ix.regional),
-        segment: val(r, ix.segment),
+        rowKey: buildRowKey(area, regional, segment, occurrence),
+        area,
+        regional,
+        segment,
         inc: number,
         quarters: ix.q.map((j) => (/^YES$/i.test(val(r, j)) ? 'Y' : 'N')).join(''),
         action: val(r, ix.action),
@@ -170,3 +217,76 @@ export function parseExcelBuffer(buffer: ArrayBuffer): IncidentRow[] {
 
   return parsed;
 }
+
+export interface ExportUpdateMeta {
+  note?: string;
+  updatedAtIso?: string;
+}
+
+export function exportActionPlanToExcel(
+  rows: IncidentRow[],
+  updatesByRowKey: Record<string, ExportUpdateMeta>
+): string {
+  const ordered = [...rows].sort((a, b) => b.inc - a.inc);
+
+  const exportData = ordered.map((r, idx) => {
+    const meta = updatesByRowKey[r.rowKey];
+    const updatedLabel = meta ? 'Diperbarui' : 'Data awal';
+    const updatedAt = meta?.updatedAtIso
+      ? new Date(meta.updatedAtIso).toLocaleString('id-ID', {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        })
+      : '';
+
+    return {
+      PRIORITAS: String(idx + 1).padStart(2, '0'),
+      AREA: r.area,
+      REGIONAL: r.regional,
+      'SEGMENT A': r.segment,
+      '# INC 2026': r.inc,
+      'REPETITIVE Q1': r.quarters[0] === 'Y' ? 'YES' : 'NO',
+      'REPETITIVE Q2': r.quarters[1] === 'Y' ? 'YES' : 'NO',
+      'REPETITIVE Q3': r.quarters[2] === 'Y' ? 'YES' : 'NO',
+      'REPETITIVE Q4 (OCT)': r.quarters[3] === 'Y' ? 'YES' : 'NO',
+      'ACTION PLAN': r.action || '',
+      CATEGORY: r.category === 'Belum tercatat' ? '' : r.category,
+      'NEED PO / NO NEED PO': r.po === 'Belum tercatat' ? '' : r.po,
+      'ACTIVITY STATUS': r.actionStatus === 'Belum tercatat' ? '' : r.actionStatus,
+      'PROBLEM STATUS': r.problem === 'Belum tercatat' ? '' : r.problem,
+      'STATUS UPDATE': updatedLabel,
+      'CATATAN UPDATE': meta?.note || '',
+      'WAKTU UPDATE': updatedAt,
+    };
+  });
+
+  const worksheet = XLSX.utils.json_to_sheet(exportData);
+  worksheet['!cols'] = [
+    { wch: 10 },
+    { wch: 10 },
+    { wch: 18 },
+    { wch: 46 },
+    { wch: 12 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 18 },
+    { wch: 48 },
+    { wch: 14 },
+    { wch: 20 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 14 },
+    { wch: 32 },
+    { wch: 22 },
+  ];
+
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'List Segment_ALL');
+
+  const today = new Date().toISOString().slice(0, 10);
+  const filename = `Repetitive_Incident_Action_Plan_${today}.xlsx`;
+  XLSX.writeFile(workbook, filename);
+  return filename;
+}
+

@@ -1,12 +1,37 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Layers3, SlidersHorizontal, TrendingUp, Upload } from 'lucide-react';
+import { User, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  Download,
+  Layers3,
+  LogIn,
+  LogOut,
+  Pencil,
+  SlidersHorizontal,
+  TrendingUp,
+  Upload,
+} from 'lucide-react';
+import { ActionUpdateModal } from './components/ActionUpdateModal';
 import { AreaDoughnutChart, QuarterChart } from './components/Charts';
+import { FilterSelect } from './components/FilterSelect';
 import { InfranexiaLogo } from './components/InfranexiaLogo';
 import { RecordMap } from './components/RecordMap';
-import { INITIAL_ROWS, IncidentRow, parseExcelBuffer } from './data/incidents';
+import {
+  INITIAL_ROWS,
+  IncidentRow,
+  exportActionPlanToExcel,
+  parseExcelBuffer,
+} from './data/incidents';
+import {
+  ActionUpdatePayload,
+  SavedActionUpdate,
+  deleteUserActionUpdate,
+  fetchUserActionUpdates,
+  saveUserActionUpdate,
+} from './lib/actionPlanStore';
+import { auth, googleProvider } from './lib/firebase';
 
 const SUBTITLE_TEXT =
-  'Pantau pola gangguan berulang, progres solusi, dan kebutuhan eksekusi lintas area.';
+  'Pantau pola gangguan berulang, progres solusi, dan kebutuhan eksekusi lintas area';
 
 function countBy(data: IncidentRow[], key: keyof IncidentRow): Record<string, number> {
   return data.reduce<Record<string, number>>((acc, row) => {
@@ -17,10 +42,34 @@ function countBy(data: IncidentRow[], key: keyof IncidentRow): Record<string, nu
 }
 
 export default function App() {
-  const [rows, setRows] = useState<IncidentRow[]>(INITIAL_ROWS);
+  const [baseRows, setBaseRows] = useState<IncidentRow[]>(INITIAL_ROWS);
+  const [savedUpdates, setSavedUpdates] = useState<Record<string, SavedActionUpdate>>({});
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [editingRow, setEditingRow] = useState<IncidentRow | null>(null);
+  const [isSavingUpdate, setIsSavingUpdate] = useState(false);
+  const [updateError, setUpdateError] = useState('');
+  const [tableNotice, setTableNotice] = useState('');
   const [totalRecordDisplay, setTotalRecordDisplay] = useState<number>(296);
   const [filterExplanation, setFilterExplanation] = useState<string>(
     'Filter mengubah analisis baris terpetakan di bawah; KPI sumber 296 / 65 / 82% tetap sebagai acuan keseluruhan.'
+  );
+
+  const rows = useMemo(
+    () =>
+      baseRows.map((r) => {
+        const saved = savedUpdates[r.rowKey];
+        if (!saved) return r;
+        return {
+          ...r,
+          action: saved.action,
+          category: saved.category,
+          po: saved.po,
+          actionStatus: saved.actionStatus,
+          problem: saved.problem,
+        };
+      }),
+    [baseRows, savedUpdates]
   );
 
   // Filters & search/sort
@@ -88,6 +137,34 @@ export default function App() {
     return () => {
       if (timer) clearTimeout(timer);
       media.removeEventListener('change', handleChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+      if (!active) return;
+      setUser(nextUser);
+      setAuthReady(true);
+      if (!nextUser) {
+        setSavedUpdates({});
+        return;
+      }
+      try {
+        const loaded = await fetchUserActionUpdates(nextUser.uid);
+        if (active) {
+          setSavedUpdates(loaded);
+        }
+      } catch (err) {
+        if (active) {
+          console.error(err);
+          setTableNotice('Gagal memuat perubahan tersimpan dari server.');
+        }
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
     };
   }, []);
 
@@ -264,7 +341,7 @@ export default function App() {
     try {
       const buffer = await selectedFile.arrayBuffer();
       const incoming = parseExcelBuffer(buffer);
-      setRows(incoming);
+      setBaseRows(incoming);
       setAreaFilter('');
       setRegionalFilter('');
       setSegmentFilter('');
@@ -306,6 +383,98 @@ export default function App() {
     setCategoryFilter('');
     setSearchQuery('');
     setSortOrder('high');
+  };
+
+  const handleGoogleSignIn = async () => {
+    setTableNotice('');
+    try {
+      await signInWithPopup(auth, googleProvider);
+      setTableNotice('Akun Google terhubung. Perubahan action plan tersimpan ke cloud.');
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      setTableNotice('Gagal masuk dengan akun Google. Periksa izin pop-up browser Anda.');
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    try {
+      await signOut(auth);
+      setTableNotice('Berhasil keluar dari akun Google.');
+    } catch {
+      setTableNotice('Gagal keluar dari akun Google.');
+    }
+  };
+
+  const handleSaveActionUpdate = async (payload: ActionUpdatePayload) => {
+    if (!editingRow) return;
+    setUpdateError('');
+    setIsSavingUpdate(true);
+    try {
+      let currentUser = auth.currentUser;
+      if (!currentUser) {
+        const cred = await signInWithPopup(auth, googleProvider);
+        currentUser = cred.user;
+      }
+      const saved = await saveUserActionUpdate(currentUser.uid, editingRow, payload);
+      setSavedUpdates((prev) => ({
+        ...prev,
+        [saved.rowKey]: saved,
+      }));
+      setTableNotice(`Action plan untuk "${editingRow.segment}" berhasil disimpan.`);
+      setEditingRow(null);
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setUpdateError('Proses masuk Google dibatalkan. Silakan masuk untuk menyimpan perubahan.');
+      } else if (err instanceof Error) {
+        setUpdateError(
+          err.message.startsWith('{')
+            ? 'Gagal menyimpan perubahan ke database. Pastikan akun Anda terverifikasi.'
+            : err.message
+        );
+      } else {
+        setUpdateError('Gagal menyimpan perubahan action plan.');
+      }
+    } finally {
+      setIsSavingUpdate(false);
+    }
+  };
+
+  const handleResetActionUpdate = async () => {
+    if (!editingRow || !auth.currentUser) return;
+    setUpdateError('');
+    setIsSavingUpdate(true);
+    try {
+      await deleteUserActionUpdate(auth.currentUser.uid, editingRow.rowKey);
+      setSavedUpdates((prev) => {
+        const next = { ...prev };
+        delete next[editingRow.rowKey];
+        return next;
+      });
+      setTableNotice(`Action plan untuk "${editingRow.segment}" dikembalikan ke data awal.`);
+      setEditingRow(null);
+    } catch {
+      setUpdateError('Gagal menghapus pembaruan tersimpan.');
+    } finally {
+      setIsSavingUpdate(false);
+    }
+  };
+
+  const savedOverrideCount = useMemo(
+    () => baseRows.filter((r) => Boolean(savedUpdates[r.rowKey])).length,
+    [baseRows, savedUpdates]
+  );
+
+  const handleDownloadExcel = () => {
+    try {
+      const filename = exportActionPlanToExcel(rows, savedUpdates);
+      setTableNotice(`Berhasil mengunduh ${rows.length} baris data ke ${filename}.`);
+    } catch {
+      setTableNotice('Gagal membuat file Excel. Silakan coba kembali.');
+    }
   };
 
   return (
@@ -355,13 +524,36 @@ export default function App() {
           >
             {topPerArea.map(({ area, top, actions }, i) => {
               const areaLabel = area.replace('AREA ', 'Area ');
+              const areaUpper = area.trim().toUpperCase();
+              const areaColorClass =
+                areaUpper === 'AREA 1'
+                  ? 'area-orange'
+                  : areaUpper === 'AREA 2'
+                    ? 'area-pink'
+                    : areaUpper === 'AREA 3'
+                      ? 'area-green'
+                      : areaUpper === 'AREA 4'
+                        ? 'area-navy'
+                        : '';
+              const regionalColorClass =
+                areaUpper === 'AREA 1'
+                  ? 'area-orange-bold'
+                  : areaUpper === 'AREA 2'
+                    ? 'area-pink-bold'
+                    : areaUpper === 'AREA 3'
+                      ? 'area-green-bold'
+                      : areaUpper === 'AREA 4'
+                        ? 'area-navy-bold'
+                        : undefined;
               const actionSummary = actions.length
                 ? `${actions[0]}${actions.length > 1 ? ` (+${actions.length - 1} lainnya)` : ''}`
                 : 'Belum tercatat';
               return (
                 <div key={area} className="top-area-item">
                   <div className="top-area-head">
-                    <span className="top-area-name">{areaLabel}</span>
+                    <span className={`top-area-name${areaColorClass ? ` ${areaColorClass}` : ''}`}>
+                      {areaLabel}
+                    </span>
                     <strong
                       className="top-area-count"
                       id={i === 0 ? 'top-incident' : undefined}
@@ -374,9 +566,14 @@ export default function App() {
                     {top ? top.segment : 'Belum ada data segmen'}
                   </b>
                   <span className="top-detail" id={i === 0 ? 'top-detail' : undefined}>
-                    {top
-                      ? `Action plan: ${actionSummary} · ${top.regional}`
-                      : `Tidak ada data untuk ${areaLabel}.`}
+                    {top ? (
+                      <>
+                        {`Action plan : ${actionSummary} · `}
+                        <span className={regionalColorClass}>{top.regional}</span>
+                      </>
+                    ) : (
+                      `Tidak ada data untuk ${areaLabel}.`
+                    )}
                   </span>
                 </div>
               );
@@ -439,33 +636,64 @@ export default function App() {
         <div className="filter-grid">
           <div className="field">
             <label htmlFor="area-filter">Area</label>
-            <select
+            <FilterSelect
               id="area-filter"
               value={areaFilter}
-              onChange={(e) => setAreaFilter(e.target.value)}
-            >
-              <option value="">Semua area</option>
-              {areaOptions.map((v) => (
-                <option key={v} value={v}>
-                  {v}
-                </option>
-              ))}
-            </select>
+              onChange={setAreaFilter}
+              placeholderLabel="Semua area"
+              options={areaOptions.map((v) => {
+                const upper = v.trim().toUpperCase();
+                const colorClass =
+                  upper === 'AREA 1'
+                    ? 'area-orange-bold'
+                    : upper === 'AREA 2'
+                      ? 'area-pink-bold'
+                      : upper === 'AREA 3'
+                        ? 'area-green-bold'
+                        : upper === 'AREA 4'
+                          ? 'area-navy-bold'
+                          : undefined;
+                return {
+                  value: v,
+                  label: v,
+                  colorClass,
+                };
+              })}
+            />
           </div>
           <div className="field">
             <label htmlFor="regional-filter">Regional</label>
-            <select
+            <FilterSelect
               id="regional-filter"
               value={regionalFilter}
-              onChange={(e) => setRegionalFilter(e.target.value)}
-            >
-              <option value="">Semua regional</option>
-              {regionalOptions.map((v) => (
-                <option key={v} value={v}>
-                  {v}
-                </option>
-              ))}
-            </select>
+              onChange={setRegionalFilter}
+              placeholderLabel="Semua regional"
+              options={regionalOptions.map((v) => {
+                const upper = v.trim().toUpperCase();
+                const isOrangeRegional =
+                  upper === 'SUMBAGTENG' || upper === 'SUMBAGSEL' || upper === 'SUMBAGUT';
+                const isPinkRegional = upper === 'EASTERN JABOTABEK' || upper === 'WEST JAVA';
+                const isGreenRegional =
+                  upper === 'CENTRAL JAVA & DIY' ||
+                  upper === 'EAST JAVA' ||
+                  upper === 'BALI NUSRA';
+                const isNavyRegional =
+                  upper === 'KALIMANTAN' || upper === 'PUMA' || upper === 'SULAWESI';
+                return {
+                  value: v,
+                  label: v,
+                  colorClass: isOrangeRegional
+                    ? 'area-orange-bold'
+                    : isPinkRegional
+                      ? 'area-pink-bold'
+                      : isGreenRegional
+                        ? 'area-green-bold'
+                        : isNavyRegional
+                          ? 'area-navy-bold'
+                          : undefined,
+                };
+              })}
+            />
           </div>
           <div className="field">
             <label htmlFor="segment-filter">Segmen</label>
@@ -659,6 +887,32 @@ export default function App() {
               <option value="low">Incident terendah</option>
               <option value="name">Nama segmen A–Z</option>
             </select>
+            <button
+              type="button"
+              id="download-excel-btn"
+              className="download-btn"
+              onClick={handleDownloadExcel}
+            >
+              <Download aria-hidden="true" />
+              <span>Download Excel</span>
+            </button>
+            {authReady &&
+              (user ? (
+                <button
+                  type="button"
+                  className="auth-btn signed-in"
+                  title={user.email || 'Akun Google'}
+                  onClick={handleGoogleSignOut}
+                >
+                  <LogOut aria-hidden="true" />
+                  <span>{user.email ? user.email.split('@')[0] : 'Keluar'}</span>
+                </button>
+              ) : (
+                <button type="button" className="auth-btn" onClick={handleGoogleSignIn}>
+                  <LogIn aria-hidden="true" />
+                  <span>Masuk simpan</span>
+                </button>
+              ))}
           </div>
         </div>
         <div className="table-wrap">
@@ -674,60 +928,108 @@ export default function App() {
                 <th>PO</th>
                 <th>Action</th>
                 <th>Problem</th>
+                <th>Aksi</th>
               </tr>
             </thead>
             <tbody id="incident-body">
               {sortedRows.length ? (
-                sortedRows.map((r, i) => (
-                  <tr key={r.id}>
-                    <td style={{ color: '#7d93af', fontWeight: 800 }}>
-                      {String(i + 1).padStart(2, '0')}
-                    </td>
-                    <td className="segment-cell">{r.segment}</td>
-                    <td>
-                      {r.area}
-                      <br />
-                      <span style={{ color: '#7f98b7' }}>{r.regional}</span>
-                    </td>
-                    <td className="num-cell">{r.inc}</td>
-                    <td className="action-cell">{r.action || 'Belum tercatat'}</td>
-                    <td>{r.category}</td>
-                    <td>
-                      <span
-                        className={`badge ${
-                          r.po === 'Need PO' ? 'po' : r.po === 'No Need PO' ? 'nopo' : 'na'
-                        }`}
-                      >
-                        {r.po}
-                      </span>
-                    </td>
-                    <td>
-                      <span
-                        className={`badge ${
-                          r.actionStatus === 'Open'
-                            ? 'open'
-                            : r.actionStatus === 'Closed'
-                              ? 'closed'
-                              : 'na'
-                        }`}
-                      >
-                        {r.actionStatus}
-                      </span>
-                    </td>
-                    <td>
-                      <span
-                        className={`badge ${
-                          r.problem === 'Open' ? 'open' : r.problem === 'Closed' ? 'closed' : 'na'
-                        }`}
-                      >
-                        {r.problem}
-                      </span>
-                    </td>
-                  </tr>
-                ))
+                sortedRows.map((r, i) => {
+                  const savedUpdate = savedUpdates[r.rowKey];
+                  const areaUpper = r.area.trim().toUpperCase();
+                  const areaClass =
+                    areaUpper === 'AREA 1'
+                      ? 'area-orange-bold'
+                      : areaUpper === 'AREA 2'
+                        ? 'area-pink-bold'
+                        : areaUpper === 'AREA 3'
+                          ? 'area-green-bold'
+                          : areaUpper === 'AREA 4'
+                            ? 'area-navy-bold'
+                            : undefined;
+                  const regionalClass =
+                    areaUpper === 'AREA 1'
+                      ? 'area-orange'
+                      : areaUpper === 'AREA 2'
+                        ? 'area-pink'
+                        : areaUpper === 'AREA 3'
+                          ? 'area-green'
+                          : areaUpper === 'AREA 4'
+                            ? 'area-navy'
+                            : 'regional-muted';
+                  return (
+                    <tr key={r.id} className={savedUpdate ? 'row-updated' : undefined}>
+                      <td style={{ color: '#7d93af', fontWeight: 800 }}>
+                        {String(i + 1).padStart(2, '0')}
+                      </td>
+                      <td className="segment-cell">{r.segment}</td>
+                      <td>
+                        <span className={areaClass}>{r.area}</span>
+                        <br />
+                        <span className={regionalClass}>{r.regional}</span>
+                      </td>
+                      <td className="num-cell">{r.inc}</td>
+                      <td className="action-cell">
+                        <div>{r.action || 'Belum tercatat'}</div>
+                        {savedUpdate && (
+                          <div className="action-updated-meta">
+                            <span className="action-updated-tag">Diperbarui</span>
+                            {savedUpdate.note && (
+                              <span className="action-updated-note">{savedUpdate.note}</span>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td>{r.category}</td>
+                      <td>
+                        <span
+                          className={`badge ${
+                            r.po === 'Need PO' ? 'po' : r.po === 'No Need PO' ? 'nopo' : 'na'
+                          }`}
+                        >
+                          {r.po}
+                        </span>
+                      </td>
+                      <td>
+                        <span
+                          className={`badge ${
+                            r.actionStatus === 'Open'
+                              ? 'open'
+                              : r.actionStatus === 'Closed'
+                                ? 'closed'
+                                : 'na'
+                          }`}
+                        >
+                          {r.actionStatus}
+                        </span>
+                      </td>
+                      <td>
+                        <span
+                          className={`badge ${
+                            r.problem === 'Open' ? 'open' : r.problem === 'Closed' ? 'closed' : 'na'
+                          }`}
+                        >
+                          {r.problem}
+                        </span>
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="row-update-btn"
+                          onClick={() => {
+                            setUpdateError('');
+                            setEditingRow(r);
+                          }}
+                        >
+                          <Pencil aria-hidden="true" />
+                          Update
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
               ) : (
                 <tr>
-                  <td colSpan={9} className="empty">
+                  <td colSpan={10} className="empty">
                     Tidak ada incident yang sesuai dengan filter.
                   </td>
                 </tr>
@@ -735,13 +1037,34 @@ export default function App() {
             </tbody>
           </table>
         </div>
-        <div id="table-bottom" className="table-bottom">
-          Menampilkan {filteredRows.length} baris action plan dari {rows.length} baris terpetakan ·{' '}
-          {uniqueSegments.length} segmen unik sesuai filter.
+        <div id="table-bottom" className="table-bottom table-bottom-flex">
+          <span>
+            Menampilkan {filteredRows.length} baris action plan dari {rows.length} baris terpetakan ·{' '}
+            {uniqueSegments.length} segmen unik sesuai filter
+            {savedOverrideCount > 0 ? ` · ${savedOverrideCount} action plan diperbarui` : ''}.
+          </span>
+          {tableNotice && (
+            <span className="table-notice" role="status" aria-live="polite">
+              {tableNotice}
+            </span>
+          )}
         </div>
       </section>
 
       <footer id="source-footer">Created by Phone-Chowe 2026</footer>
+
+      <ActionUpdateModal
+        row={editingRow}
+        savedUpdate={editingRow ? savedUpdates[editingRow.rowKey] : undefined}
+        user={user}
+        isSaving={isSavingUpdate}
+        errorMessage={updateError}
+        onClose={() => setEditingRow(null)}
+        onSave={handleSaveActionUpdate}
+        onResetOverride={
+          editingRow && savedUpdates[editingRow.rowKey] ? handleResetActionUpdate : undefined
+        }
+      />
     </main>
   );
 }

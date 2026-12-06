@@ -1,0 +1,153 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidSolutionCategory(val) {
+      return val is string && val in ['Ultimate', 'Workaround', 'Belum tercatat'];
+    }
+
+    function isValidPoStatus(val) {
+      return val is string && val in ['Need PO', 'No Need PO', 'Belum tercatat'];
+    }
+
+    function isValidWorkflowStatus(val) {
+      return val is string && val in ['Open', 'Closed', 'Belum tercatat'];
+    }
+
+    // Pillar 2: Standalone Validation Blueprint (no existing() or diff() inside)
+    function isValidActionUpdate(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'rowKey',
+          'area',
+          'regional',
+          'segment',
+          'inc',
+          'action',
+          'category',
+          'po',
+          'actionStatus',
+          'problem',
+          'note',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'rowKey',
+          'area',
+          'regional',
+          'segment',
+          'inc',
+          'action',
+          'category',
+          'po',
+          'actionStatus',
+          'problem',
+          'note',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.rowKey)
+        && data.area is string && data.area.size() >= 1 && data.area.size() <= 60
+        && data.regional is string && data.regional.size() >= 1 && data.regional.size() <= 80
+        && data.segment is string && data.segment.size() >= 1 && data.segment.size() <= 240
+        && (data.inc is int || data.inc is float) && data.inc >= 0 && data.inc <= 100000
+        && data.action is string && data.action.size() <= 500
+        && isValidSolutionCategory(data.category)
+        && isValidPoStatus(data.po)
+        && isValidWorkflowStatus(data.actionStatus)
+        && isValidWorkflowStatus(data.problem)
+        && data.note is string && data.note.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId}/actionUpdates/{updateId} {
+      allow get: if isSignedIn()
+        && isValidId(userId)
+        && isValidId(updateId)
+        && isOwner(userId)
+        && existing().ownerId == request.auth.uid;
+
+      // Pillar 3 & 8: Do not check document ID on list; enforce ownerId on resource.data
+      allow list: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isEmailVerified()
+        && isValidId(userId)
+        && isValidId(updateId)
+        && isOwner(userId)
+        && isValidActionUpdate(incoming())
+        && incoming().rowKey == updateId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isEmailVerified()
+        && isValidId(userId)
+        && isValidId(updateId)
+        && isOwner(userId)
+        && isValidActionUpdate(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().rowKey == existing().rowKey
+        && incoming().area == existing().area
+        && incoming().regional == existing().regional
+        && incoming().segment == existing().segment
+        && incoming().inc == existing().inc
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update action plan details and statuses
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'action',
+            'category',
+            'po',
+            'actionStatus',
+            'problem',
+            'note',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isEmailVerified()
+        && isValidId(userId)
+        && isValidId(updateId)
+        && isOwner(userId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

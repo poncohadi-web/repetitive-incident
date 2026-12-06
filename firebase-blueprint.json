@@ -1,0 +1,109 @@
+{
+  "entities": {
+    "ActionPlanUpdate": {
+      "title": "ActionPlanUpdate",
+      "description": "Persisted update for an incident row's action plan and execution status.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the user who saved this update."
+        },
+        "rowKey": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Deterministic identifier matching the document ID for the target incident row."
+        },
+        "area": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Area name for the incident row."
+        },
+        "regional": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Regional name for the incident row."
+        },
+        "segment": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "Segment name for the incident row."
+        },
+        "inc": {
+          "type": "number",
+          "description": "Incident count (# INC 2026)."
+        },
+        "action": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Updated action plan description."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Ultimate", "Workaround", "Belum tercatat"],
+          "description": "Solution category."
+        },
+        "po": {
+          "type": "string",
+          "enum": ["Need PO", "No Need PO", "Belum tercatat"],
+          "description": "Purchase Order requirement status."
+        },
+        "actionStatus": {
+          "type": "string",
+          "enum": ["Open", "Closed", "Belum tercatat"],
+          "description": "Activity status for the action plan."
+        },
+        "problem": {
+          "type": "string",
+          "enum": ["Open", "Closed", "Belum tercatat"],
+          "description": "Overall problem status."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional note describing why the action plan was updated."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the update record was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the update record was last modified."
+        }
+      },
+      "required": [
+        "ownerId",
+        "rowKey",
+        "area",
+        "regional",
+        "segment",
+        "inc",
+        "action",
+        "category",
+        "po",
+        "actionStatus",
+        "problem",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/actionUpdates/{updateId}": {
+      "schema": { "$ref": "#/entities/ActionPlanUpdate" },
+      "description": "User-owned saved action plan updates keyed by deterministic incident row key."
+    }
+  }
+}
