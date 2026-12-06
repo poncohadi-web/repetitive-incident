@@ -6,6 +6,9 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    build: {
+      chunkSizeWarningLimit: 1600,
+    },
     plugins: [
       react(),
       tailwindcss(),
