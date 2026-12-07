@@ -3,11 +3,18 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
+export default defineConfig({
+  build: {
+    // Nilai dalam satuan kB (default bawaan Vite adalah 500)
+    chunkSizeWarningLimit: 3500, 
+  },
+});
+
 
 export default defineConfig(() => {
   return {
     build: {
-      chunkSizeWarningLimit: 5000,
+      chunkSizeWarningLimit: 3500,
     },
     plugins: [
       react(),
