@@ -41,7 +41,7 @@ export function QuarterChart({ counts }: QuarterChartProps) {
     chartRef.current = new Chart(canvas, {
       type: 'bar',
       data: {
-        labels: ['Q1', 'Q2', 'Q3', 'Q4 (Oct)'],
+        labels: ['Q1', 'Q2', 'Q3', 'Q4'],
         datasets: [
           {
             data: counts,

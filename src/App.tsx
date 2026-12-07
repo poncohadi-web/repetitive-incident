@@ -757,7 +757,7 @@ export default function App() {
             <QuarterChart counts={quarterCounts} />
           </div>
           <div className="legend-note">
-            Q4 mengacu pada kolom Q4 (Oct) dalam spreadsheet. Satu segmen dapat muncul di beberapa
+            Q4 mengacu pada kolom Q4 dalam spreadsheet. Satu segmen dapat muncul di beberapa
             kuartal.
           </div>
         </article>
