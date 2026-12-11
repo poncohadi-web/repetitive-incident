@@ -13,6 +13,7 @@ export interface IncidentRow {
   po: string;
   actionStatus: string;
   problem: string;
+  target?: string;
 }
 
 function buildRowKey(
@@ -155,6 +156,7 @@ export function parseExcelBuffer(buffer: ArrayBuffer): IncidentRow[] {
     po: col('PO (NEED/NO)', 'NEED PO / NO NEED PO', 'NEED PO / NO NEED PO '),
     actionStatus: col('ACTIVITY STATUS', 'ACTION STATUS', 'ACTIVITY STATUS MARK'),
     problem: col('PROBLEM STATUS'),
+    target: col('TARGET PENYELESAIAN', 'TARGET SELESAI', 'TARGET DATE', 'DUE DATE', 'TARGET'),
     q: [1, 2, 3, 4].map((n) =>
       col(`REPETITIVE Q${n}${n === 4 ? ' (OCT)' : ''}`, `REPETITIVE Q${n}`)
     ),
@@ -208,6 +210,7 @@ export function parseExcelBuffer(buffer: ArrayBuffer): IncidentRow[] {
             : 'Belum tercatat',
         actionStatus: status(val(r, ix.actionStatus)),
         problem: status(val(r, ix.problem)),
+        target: val(r, ix.target) || undefined,
       };
     });
 

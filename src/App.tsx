@@ -11,6 +11,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { ActionUpdateModal } from './components/ActionUpdateModal';
+import { AreaDetailModal } from './components/AreaDetailModal';
 import { AreaDoughnutChart, QuarterChart } from './components/Charts';
 import { FilterSelect } from './components/FilterSelect';
 import { InfranexiaLogo } from './components/InfranexiaLogo';
@@ -41,19 +42,27 @@ function countBy(data: IncidentRow[], key: keyof IncidentRow): Record<string, nu
   }, {});
 }
 
+function countUniqueSegments(data: IncidentRow[]): number {
+  const seen = new Set<string>();
+  for (const r of data) {
+    seen.add(
+      `${r.area.trim().toUpperCase()}|${r.regional.trim().toUpperCase()}|${r.segment.trim().toUpperCase()}`
+    );
+  }
+  return seen.size;
+}
+
 export default function App() {
   const [baseRows, setBaseRows] = useState<IncidentRow[]>(INITIAL_ROWS);
   const [savedUpdates, setSavedUpdates] = useState<Record<string, SavedActionUpdate>>({});
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [editingRow, setEditingRow] = useState<IncidentRow | null>(null);
+  const [selectedAreaDetail, setSelectedAreaDetail] = useState<string | null>(null);
   const [isSavingUpdate, setIsSavingUpdate] = useState(false);
   const [updateError, setUpdateError] = useState('');
   const [tableNotice, setTableNotice] = useState('');
-  const [totalRecordDisplay, setTotalRecordDisplay] = useState<number>(296);
-  const [filterExplanation, setFilterExplanation] = useState<string>(
-    'Filter mengubah analisis baris terpetakan di bawah; KPI sumber 296 / 65 / 82% tetap sebagai acuan keseluruhan.'
-  );
+  const [hasUploadedFile, setHasUploadedFile] = useState(false);
 
   const rows = useMemo(
     () =>
@@ -71,6 +80,19 @@ export default function App() {
       }),
     [baseRows, savedUpdates]
   );
+
+  const totalRecordDisplay = useMemo(() => countUniqueSegments(rows), [rows]);
+
+  const filterExplanation = useMemo(() => {
+    const topInc = rows.length ? Math.max(...rows.map((r) => r.inc)) : 0;
+    const poRows = rows.filter((r) => r.po !== 'Belum tercatat');
+    const pct = poRows.length
+      ? Math.round((poRows.filter((r) => r.po === 'Need PO').length / poRows.length) * 100)
+      : 0;
+    return `Filter mengubah analisis baris terpetakan di bawah; KPI sumber ${totalRecordDisplay} segmen unik / ${topInc} / ${pct}% ${
+      hasUploadedFile ? 'mengacu pada file terbaru.' : 'tetap sebagai acuan keseluruhan.'
+    }`;
+  }, [rows, totalRecordDisplay, hasUploadedFile]);
 
   // Filters & search/sort
   const [areaFilter, setAreaFilter] = useState('');
@@ -182,24 +204,27 @@ export default function App() {
     [rows]
   );
 
-  // Top segment per Area 1..4 (uses full `rows`, matching original renderTopArea)
-  const topPerArea = useMemo(() => {
+  // Total incidents per Area 1..4 (deduplicating repeated segments)
+  const areaIncidentStats = useMemo(() => {
     const areas = ['AREA 1', 'AREA 2', 'AREA 3', 'AREA 4'];
     return areas.map((area) => {
-      const areaRows = rows
-        .filter((r) => r.area.trim().toUpperCase() === area)
-        .sort((a, b) => b.inc - a.inc);
-      const top = areaRows[0];
-      const actions = top
-        ? [
-            ...new Set(
-              areaRows
-                .filter((r) => r.segment === top.segment && r.regional === top.regional && r.action)
-                .map((r) => r.action)
-            ),
-          ]
-        : [];
-      return { area, top, actions };
+      const areaRows = rows.filter((r) => r.area.trim().toUpperCase() === area);
+
+      const uniqueAreaMap = new Map<string, IncidentRow>();
+      for (const r of areaRows) {
+        const key = `${r.regional.trim().toUpperCase()}|${r.segment.trim().toUpperCase()}`;
+        const existing = uniqueAreaMap.get(key);
+        if (!existing || r.inc > existing.inc) {
+          uniqueAreaMap.set(key, r);
+        }
+      }
+      const uniqueAreaRows = [...uniqueAreaMap.values()];
+      const totalInc = uniqueAreaRows.reduce((sum, r) => sum + r.inc, 0);
+      const regionals = [...new Set(uniqueAreaRows.map((r) => r.regional))].sort((a, b) =>
+        a.localeCompare(b, 'id')
+      );
+
+      return { area, totalInc, hasData: uniqueAreaRows.length > 0, regionals };
     });
   }, [rows]);
 
@@ -350,18 +375,10 @@ export default function App() {
       setSearchQuery('');
       setSortOrder('high');
 
-      const top = [...incoming].sort((a, b) => b.inc - a.inc)[0];
-      const poRows = incoming.filter((r) => r.po !== 'Belum tercatat');
-      const pct = poRows.length
-        ? Math.round((poRows.filter((r) => r.po === 'Need PO').length / poRows.length) * 100)
-        : 0;
-
-      setTotalRecordDisplay(incoming.length);
-      setFilterExplanation(
-        `Filter mengubah analisis di bawah; KPI sumber ${incoming.length} / ${top.inc} / ${pct}% mengacu pada file terbaru.`
-      );
+      setHasUploadedFile(true);
+      const uniqueCount = countUniqueSegments(incoming);
       setUploadState({
-        text: `Berhasil memuat ${incoming.length} baris dari ${selectedFile.name}. Dashboard telah diperbarui.`,
+        text: `Berhasil memuat ${incoming.length} baris (${uniqueCount} segmen unik) dari ${selectedFile.name}. Dashboard telah diperbarui.`,
         type: 'success',
       });
     } catch (err) {
@@ -509,20 +526,20 @@ export default function App() {
             {totalRecordDisplay}
           </div>
           <p className="kpi-note">
-            Total record pada <b>List Segment_ALL</b>
+            Total record unik pada <b>List Segment_ALL</b> (tanpa pengulangan segmen)
           </p>
         </article>
 
         <article className="card" style={{ ['--accent' as string]: '#49d5d0' }}>
           <div className="kpi-label">
-            SEGMEN TERTINGGI <TrendingUp aria-hidden="true" />
+            TOTAL GANGGUAN <TrendingUp aria-hidden="true" />
           </div>
           <div
             id="top-area-list"
             className="top-area-list"
-            aria-label="Segmen dengan gangguan tertinggi untuk Area 1 sampai Area 4"
+            aria-label="Total gangguan yang terjadi untuk Area 1 sampai Area 4"
           >
-            {topPerArea.map(({ area, top, actions }, i) => {
+            {areaIncidentStats.map(({ area, totalInc, hasData, regionals }, i) => {
               const areaLabel = area.replace('AREA ', 'Area ');
               const areaUpper = area.trim().toUpperCase();
               const areaColorClass =
@@ -545,11 +562,24 @@ export default function App() {
                       : areaUpper === 'AREA 4'
                         ? 'area-navy-bold'
                         : undefined;
-              const actionSummary = actions.length
-                ? `${actions[0]}${actions.length > 1 ? ` (+${actions.length - 1} lainnya)` : ''}`
-                : 'Belum tercatat';
               return (
-                <div key={area} className="top-area-item">
+                <button
+                  key={area}
+                  type="button"
+                  className="top-area-item top-area-item-btn"
+                  disabled={!hasData}
+                  onClick={() => hasData && setSelectedAreaDetail(area)}
+                  title={
+                    hasData
+                      ? `Klik untuk melihat detail area terganggu di ${areaLabel}`
+                      : `Tidak ada data untuk ${areaLabel}`
+                  }
+                  aria-label={
+                    hasData
+                      ? `${areaLabel}: ${totalInc.toLocaleString('id-ID')} total gangguan. Klik untuk melihat rincian.`
+                      : `${areaLabel}: tidak ada data`
+                  }
+                >
                   <div className="top-area-head">
                     <span className={`top-area-name${areaColorClass ? ` ${areaColorClass}` : ''}`}>
                       {areaLabel}
@@ -557,25 +587,18 @@ export default function App() {
                     <strong
                       className="top-area-count"
                       id={i === 0 ? 'top-incident' : undefined}
-                      aria-label={`${top ? top.inc : 0} gangguan`}
                     >
-                      {top ? top.inc : '—'}
+                      {hasData ? totalInc.toLocaleString('id-ID') : '—'}
                     </strong>
                   </div>
-                  <b className="top-area-segment" id={i === 0 ? 'top-segment' : undefined}>
-                    {top ? top.segment : 'Belum ada data segmen'}
-                  </b>
                   <span className="top-detail" id={i === 0 ? 'top-detail' : undefined}>
-                    {top ? (
-                      <>
-                        {`Action plan : ${actionSummary} · `}
-                        <span className={regionalColorClass}>{top.regional}</span>
-                      </>
+                    {hasData ? (
+                      <span className={regionalColorClass}>{regionals.join(' · ')}</span>
                     ) : (
                       `Tidak ada data untuk ${areaLabel}.`
                     )}
                   </span>
-                </div>
+                </button>
               );
             })}
           </div>
@@ -1064,6 +1087,13 @@ export default function App() {
         onResetOverride={
           editingRow && savedUpdates[editingRow.rowKey] ? handleResetActionUpdate : undefined
         }
+      />
+
+      <AreaDetailModal
+        area={selectedAreaDetail}
+        rows={rows}
+        savedUpdates={savedUpdates}
+        onClose={() => setSelectedAreaDetail(null)}
       />
     </main>
   );
