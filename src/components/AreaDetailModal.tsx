@@ -186,7 +186,9 @@ export function AreaDetailModal({
                     <span className={`area-detail-regional ${areaColorClass}`}>
                       {group.regional}
                     </span>
-                    <h4 className="area-detail-segment">{group.segment}</h4>
+                    <h4 className="area-detail-segment">
+                      <span className={areaColorClass}>{group.segment}</span>
+                    </h4>
                   </div>
                 </div>
                 <div className="area-detail-inc" aria-label={`${group.inc} kejadian`}>

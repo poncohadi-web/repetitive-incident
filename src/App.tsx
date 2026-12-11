@@ -12,8 +12,7 @@ import {
 } from 'lucide-react';
 import { ActionUpdateModal } from './components/ActionUpdateModal';
 import { AreaDetailModal } from './components/AreaDetailModal';
-import { AreaDoughnutChart, QuarterChart } from './components/Charts';
-import { FilterSelect } from './components/FilterSelect';
+import { QuarterChart } from './components/Charts';
 import { InfranexiaLogo } from './components/InfranexiaLogo';
 import { RecordMap } from './components/RecordMap';
 import {
@@ -34,12 +33,21 @@ import { auth, googleProvider } from './lib/firebase';
 const SUBTITLE_TEXT =
   'Pantau pola gangguan berulang, progres solusi, dan kebutuhan eksekusi lintas area';
 
-function countBy(data: IncidentRow[], key: keyof IncidentRow): Record<string, number> {
-  return data.reduce<Record<string, number>>((acc, row) => {
-    const val = String(row[key]);
-    acc[val] = (acc[val] || 0) + 1;
-    return acc;
-  }, {});
+const AREA_FILTER_BUTTONS = [
+  { value: 'AREA 1', label: 'Area 1', themeClass: 'area-btn-orange' },
+  { value: 'AREA 2', label: 'Area 2', themeClass: 'area-btn-pink' },
+  { value: 'AREA 3', label: 'Area 3', themeClass: 'area-btn-green' },
+  { value: 'AREA 4', label: 'Area 4', themeClass: 'area-btn-navy' },
+] as const;
+
+function getAreaColorClass(area: string, bold = false): string | undefined {
+  const upper = area.trim().toUpperCase();
+  const suffix = bold ? '-bold' : '';
+  if (upper === 'AREA 1') return `area-orange${suffix}`;
+  if (upper === 'AREA 2') return `area-pink${suffix}`;
+  if (upper === 'AREA 3') return `area-green${suffix}`;
+  if (upper === 'AREA 4') return `area-navy${suffix}`;
+  return undefined;
 }
 
 function countUniqueSegments(data: IncidentRow[]): number {
@@ -96,10 +104,6 @@ export default function App() {
 
   // Filters & search/sort
   const [areaFilter, setAreaFilter] = useState('');
-  const [regionalFilter, setRegionalFilter] = useState('');
-  const [segmentFilter, setSegmentFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortOrder, setSortOrder] = useState<'high' | 'low' | 'name'>('high');
 
@@ -190,20 +194,6 @@ export default function App() {
     };
   }, []);
 
-  // Dropdown options
-  const areaOptions = useMemo(
-    () => [...new Set(rows.map((r) => r.area))].sort((a, b) => a.localeCompare(b, 'id')),
-    [rows]
-  );
-  const regionalOptions = useMemo(
-    () => [...new Set(rows.map((r) => r.regional))].sort((a, b) => a.localeCompare(b, 'id')),
-    [rows]
-  );
-  const segmentOptions = useMemo(
-    () => [...new Set(rows.map((r) => r.segment))].sort((a, b) => a.localeCompare(b, 'id')),
-    [rows]
-  );
-
   // Total incidents per Area 1..4 (deduplicating repeated segments)
   const areaIncidentStats = useMemo(() => {
     const areas = ['AREA 1', 'AREA 2', 'AREA 3', 'AREA 4'];
@@ -232,15 +222,11 @@ export default function App() {
   const filteredRows = useMemo(() => {
     const q = searchQuery.toLocaleLowerCase('id');
     return rows.filter((r) => {
-      if (areaFilter && r.area !== areaFilter) return false;
-      if (regionalFilter && r.regional !== regionalFilter) return false;
-      if (segmentFilter && r.segment !== segmentFilter) return false;
-      if (statusFilter && r.problem !== statusFilter) return false;
-      if (categoryFilter && r.category !== categoryFilter) return false;
+      if (areaFilter && r.area.trim().toUpperCase() !== areaFilter) return false;
       if (q && !(r.segment + ' ' + r.action).toLocaleLowerCase('id').includes(q)) return false;
       return true;
     });
-  }, [rows, areaFilter, regionalFilter, segmentFilter, statusFilter, categoryFilter, searchQuery]);
+  }, [rows, areaFilter, searchQuery]);
 
   // Unique segments from filtered rows
   const uniqueSegments = useMemo(() => {
@@ -264,63 +250,47 @@ export default function App() {
     [uniqueSegments]
   );
 
-  // Area distribution
-  const areaDistribution = useMemo(() => {
-    const counts = countBy(uniqueSegments, 'area');
-    const labels = Object.keys(counts).sort();
-    const values = labels.map((l) => counts[l]);
-    return { labels, values };
-  }, [uniqueSegments]);
+  // Grouped & sorted table rows (deduplicates Segmen/incident, Area, # INC per unique segment)
+  const groupedPriorityRows = useMemo(() => {
+    const groups = new Map<
+      string,
+      {
+        key: string;
+        area: string;
+        regional: string;
+        segment: string;
+        inc: number;
+        items: IncidentRow[];
+      }
+    >();
 
-  // Top 4 regionals
-  const topRegionals = useMemo(() => {
-    const counts = countBy(uniqueSegments, 'regional');
-    return Object.entries(counts)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 4);
-  }, [uniqueSegments]);
-
-  // Status monitoring bars
-  const statusBars = useMemo(() => {
-    const items: Array<{ label: string; count: number; color: string }> = [];
-    const groups: Array<[string, keyof IncidentRow]> = [
-      ['Problem', 'problem'],
-      ['Action plan', 'actionStatus'],
-    ];
-    const states: Array<[string, string]> = [
-      ['Open', '#ff7785'],
-      ['Closed', '#49d5a5'],
-      ['Belum tercatat', '#7186a4'],
-    ];
-
-    for (const [title, key] of groups) {
-      const counts = countBy(filteredRows, key);
-      for (const [name, color] of states) {
-        items.push({
-          label: `${title} · ${name}`,
-          count: counts[name] || 0,
-          color,
+    for (const r of filteredRows) {
+      const key = `${r.area.trim().toUpperCase()}|${r.regional.trim().toUpperCase()}|${r.segment.trim().toUpperCase()}`;
+      const existing = groups.get(key);
+      if (existing) {
+        existing.inc = Math.max(existing.inc, r.inc);
+        existing.items.push(r);
+      } else {
+        groups.set(key, {
+          key,
+          area: r.area,
+          regional: r.regional,
+          segment: r.segment,
+          inc: r.inc,
+          items: [r],
         });
       }
     }
-    return items;
-  }, [filteredRows]);
 
-  // Category & PO breakdown
-  const categoryCounts = useMemo(() => countBy(filteredRows, 'category'), [filteredRows]);
-  const poCounts = useMemo(() => countBy(filteredRows, 'po'), [filteredRows]);
-
-  // Sorted table rows
-  const sortedRows = useMemo(() => {
-    const copy = [...filteredRows];
-    copy.sort((a, b) =>
+    const list = [...groups.values()];
+    list.sort((a, b) =>
       sortOrder === 'name'
         ? a.segment.localeCompare(b.segment, 'id')
         : sortOrder === 'low'
-          ? a.inc - b.inc
-          : b.inc - a.inc
+          ? a.inc - b.inc || a.segment.localeCompare(b.segment, 'id')
+          : b.inc - a.inc || a.segment.localeCompare(b.segment, 'id')
     );
-    return copy;
+    return list;
   }, [filteredRows, sortOrder]);
 
   const isFileValid = !!selectedFile && /\.(xlsx|xls)$/i.test(selectedFile.name);
@@ -368,10 +338,6 @@ export default function App() {
       const incoming = parseExcelBuffer(buffer);
       setBaseRows(incoming);
       setAreaFilter('');
-      setRegionalFilter('');
-      setSegmentFilter('');
-      setStatusFilter('');
-      setCategoryFilter('');
       setSearchQuery('');
       setSortOrder('high');
 
@@ -394,10 +360,6 @@ export default function App() {
 
   const handleResetFilters = () => {
     setAreaFilter('');
-    setRegionalFilter('');
-    setSegmentFilter('');
-    setStatusFilter('');
-    setCategoryFilter('');
     setSearchQuery('');
     setSortOrder('high');
   };
@@ -656,109 +618,21 @@ export default function App() {
             Reset filter
           </button>
         </div>
-        <div className="filter-grid">
-          <div className="field">
-            <label htmlFor="area-filter">Area</label>
-            <FilterSelect
-              id="area-filter"
-              value={areaFilter}
-              onChange={setAreaFilter}
-              placeholderLabel="Semua area"
-              options={areaOptions.map((v) => {
-                const upper = v.trim().toUpperCase();
-                const colorClass =
-                  upper === 'AREA 1'
-                    ? 'area-orange-bold'
-                    : upper === 'AREA 2'
-                      ? 'area-pink-bold'
-                      : upper === 'AREA 3'
-                        ? 'area-green-bold'
-                        : upper === 'AREA 4'
-                          ? 'area-navy-bold'
-                          : undefined;
-                return {
-                  value: v,
-                  label: v,
-                  colorClass,
-                };
-              })}
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="regional-filter">Regional</label>
-            <FilterSelect
-              id="regional-filter"
-              value={regionalFilter}
-              onChange={setRegionalFilter}
-              placeholderLabel="Semua regional"
-              options={regionalOptions.map((v) => {
-                const upper = v.trim().toUpperCase();
-                const isOrangeRegional =
-                  upper === 'SUMBAGTENG' || upper === 'SUMBAGSEL' || upper === 'SUMBAGUT';
-                const isPinkRegional = upper === 'EASTERN JABOTABEK' || upper === 'WEST JAVA';
-                const isGreenRegional =
-                  upper === 'CENTRAL JAVA & DIY' ||
-                  upper === 'EAST JAVA' ||
-                  upper === 'BALI NUSRA';
-                const isNavyRegional =
-                  upper === 'KALIMANTAN' || upper === 'PUMA' || upper === 'SULAWESI';
-                return {
-                  value: v,
-                  label: v,
-                  colorClass: isOrangeRegional
-                    ? 'area-orange-bold'
-                    : isPinkRegional
-                      ? 'area-pink-bold'
-                      : isGreenRegional
-                        ? 'area-green-bold'
-                        : isNavyRegional
-                          ? 'area-navy-bold'
-                          : undefined,
-                };
-              })}
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="segment-filter">Segmen</label>
-            <select
-              id="segment-filter"
-              value={segmentFilter}
-              onChange={(e) => setSegmentFilter(e.target.value)}
-            >
-              <option value="">Semua segmen</option>
-              {segmentOptions.map((v) => (
-                <option key={v} value={v}>
-                  {v}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="field">
-            <label htmlFor="status-filter">Status problem</label>
-            <select
-              id="status-filter"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-            >
-              <option value="">Semua status</option>
-              <option value="Open">Open</option>
-              <option value="Closed">Closed</option>
-              <option value="Belum tercatat">Belum tercatat</option>
-            </select>
-          </div>
-          <div className="field">
-            <label htmlFor="category-filter">Kategori solusi</label>
-            <select
-              id="category-filter"
-              value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
-            >
-              <option value="">Semua kategori</option>
-              <option value="Ultimate">Ultimate</option>
-              <option value="Workaround">Workaround</option>
-              <option value="Belum tercatat">Belum tercatat</option>
-            </select>
-          </div>
+        <div className="area-filter-buttons" role="group" aria-label="Pilih Area 1 sampai Area 4">
+          {AREA_FILTER_BUTTONS.map((btn) => {
+            const isActive = areaFilter === btn.value;
+            return (
+              <button
+                key={btn.value}
+                type="button"
+                className={`area-filter-btn ${btn.themeClass}${isActive ? ' active' : ''}`}
+                aria-pressed={isActive}
+                onClick={() => setAreaFilter((prev) => (prev === btn.value ? '' : btn.value))}
+              >
+                {btn.label}
+              </button>
+            );
+          })}
         </div>
         <div className="filter-foot">
           <span>
@@ -793,11 +667,15 @@ export default function App() {
               rankedSegments.map((r, i) => {
                 const maxInc = rankedSegments[0]?.inc || 0;
                 const widthPct = maxInc ? (r.inc / maxInc) * 100 : 0;
+                const segmentColorClass = getAreaColorClass(r.area, true);
                 return (
                   <div key={`${r.area}|${r.regional}|${r.segment}`} className="rank-row">
                     <span className="rank-num">{String(i + 1).padStart(2, '0')}</span>
                     <div>
-                      <div className="rank-name" title={r.segment}>
+                      <div
+                        className={`rank-name${segmentColorClass ? ` ${segmentColorClass}` : ''}`}
+                        title={r.segment}
+                      >
                         {r.segment}
                       </div>
                       <div className="rank-track">
@@ -811,73 +689,6 @@ export default function App() {
             ) : (
               <p className="small">Tidak ada segmen yang cocok.</p>
             )}
-          </div>
-        </article>
-      </section>
-
-      <section className="grid3" aria-label="Distribusi dan status">
-        <article className="panel">
-          <h2>Distribusi area &amp; regional</h2>
-          <p className="panel-sub">Jumlah segmen unik dalam data terpetakan</p>
-          <div className="chart-box short">
-            <AreaDoughnutChart labels={areaDistribution.labels} values={areaDistribution.values} />
-          </div>
-          <div id="regional-list" className="legend-note">
-            {topRegionals.length
-              ? `Regional teratas: ${topRegionals.map(([n, v]) => `${n} (${v})`).join(' · ')}`
-              : 'Tidak ada data regional.'}
-          </div>
-        </article>
-
-        <article className="panel">
-          <h2>Status monitoring</h2>
-          <p className="panel-sub">Status problem dan action plan · baris terpetakan</p>
-          <div id="status-list" className="stat-list">
-            {statusBars.map((item) => {
-              const pct = filteredRows.length ? (item.count / filteredRows.length) * 100 : 0;
-              return (
-                <div key={item.label}>
-                  <div className="stat-top">
-                    <span>{item.label}</span>
-                    <span>{item.count}</span>
-                  </div>
-                  <div className="stat-track">
-                    <div
-                      className="stat-fill"
-                      style={{ width: `${pct}%`, background: item.color }}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-          <p className="mini-foot">Status yang kosong tetap dipisahkan sebagai “Belum tercatat”.</p>
-        </article>
-
-        <article className="panel">
-          <h2>Kategori &amp; kebutuhan PO</h2>
-          <p className="panel-sub">Komposisi action item terpetakan</p>
-          <div id="solution-list" className="solution-list">
-            {(
-              [
-                ['Ultimate', '#5495ff'],
-                ['Workaround', '#49d5d0'],
-                ['Belum tercatat', '#8798ae'],
-              ] as const
-            ).map(([name, color]) => (
-              <div key={name} className="solution-row">
-                <span>
-                  <i className="swatch" style={{ background: color }} />
-                  {name}
-                </span>
-                <b>{categoryCounts[name] || 0}</b>
-              </div>
-            ))}
-          </div>
-          <div id="po-detail" className="po-highlight">
-            <strong>{poCounts['Need PO'] || 0} butuh PO</strong>
-            {poCounts['No Need PO'] || 0} tidak butuh PO · {poCounts['Belum tercatat'] || 0} belum
-            tercatat pada baris terpetakan
           </div>
         </article>
       </section>
@@ -955,10 +766,10 @@ export default function App() {
               </tr>
             </thead>
             <tbody id="incident-body">
-              {sortedRows.length ? (
-                sortedRows.map((r, i) => {
-                  const savedUpdate = savedUpdates[r.rowKey];
-                  const areaUpper = r.area.trim().toUpperCase();
+              {groupedPriorityRows.length ? (
+                groupedPriorityRows.flatMap((group, groupIndex) => {
+                  const spanCount = group.items.length;
+                  const areaUpper = group.area.trim().toUpperCase();
                   const areaClass =
                     areaUpper === 'AREA 1'
                       ? 'area-orange-bold'
@@ -979,76 +790,113 @@ export default function App() {
                           : areaUpper === 'AREA 4'
                             ? 'area-navy'
                             : 'regional-muted';
-                  return (
-                    <tr key={r.id} className={savedUpdate ? 'row-updated' : undefined}>
-                      <td style={{ color: '#7d93af', fontWeight: 800 }}>
-                        {String(i + 1).padStart(2, '0')}
-                      </td>
-                      <td className="segment-cell">{r.segment}</td>
-                      <td>
-                        <span className={areaClass}>{r.area}</span>
-                        <br />
-                        <span className={regionalClass}>{r.regional}</span>
-                      </td>
-                      <td className="num-cell">{r.inc}</td>
-                      <td className="action-cell">
-                        <div>{r.action || 'Belum tercatat'}</div>
-                        {savedUpdate && (
-                          <div className="action-updated-meta">
-                            <span className="action-updated-tag">Diperbarui</span>
-                            {savedUpdate.note && (
-                              <span className="action-updated-note">{savedUpdate.note}</span>
-                            )}
-                          </div>
+
+                  return group.items.map((r, itemIndex) => {
+                    const savedUpdate = savedUpdates[r.rowKey];
+                    const isFirst = itemIndex === 0;
+                    const rowClass = [
+                      isFirst ? 'group-start' : 'group-sub',
+                      savedUpdate ? 'row-updated' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ');
+
+                    return (
+                      <tr key={r.id} className={rowClass}>
+                        {isFirst && (
+                          <>
+                            <td
+                              rowSpan={spanCount}
+                              className={spanCount > 1 ? 'group-span-cell' : undefined}
+                              style={{ color: '#7d93af', fontWeight: 800 }}
+                            >
+                              {String(groupIndex + 1).padStart(2, '0')}
+                            </td>
+                            <td
+                              rowSpan={spanCount}
+                              className={`segment-cell${spanCount > 1 ? ' group-span-cell' : ''}`}
+                            >
+                              <span className={areaClass}>{group.segment}</span>
+                            </td>
+                            <td
+                              rowSpan={spanCount}
+                              className={spanCount > 1 ? 'group-span-cell' : undefined}
+                            >
+                              <span className={areaClass}>{group.area}</span>
+                              <br />
+                              <span className={regionalClass}>{group.regional}</span>
+                            </td>
+                            <td
+                              rowSpan={spanCount}
+                              className={`num-cell${spanCount > 1 ? ' group-span-cell group-span-inc' : ''}`}
+                            >
+                              {group.inc}
+                            </td>
+                          </>
                         )}
-                      </td>
-                      <td>{r.category}</td>
-                      <td>
-                        <span
-                          className={`badge ${
-                            r.po === 'Need PO' ? 'po' : r.po === 'No Need PO' ? 'nopo' : 'na'
-                          }`}
-                        >
-                          {r.po}
-                        </span>
-                      </td>
-                      <td>
-                        <span
-                          className={`badge ${
-                            r.actionStatus === 'Open'
-                              ? 'open'
-                              : r.actionStatus === 'Closed'
-                                ? 'closed'
-                                : 'na'
-                          }`}
-                        >
-                          {r.actionStatus}
-                        </span>
-                      </td>
-                      <td>
-                        <span
-                          className={`badge ${
-                            r.problem === 'Open' ? 'open' : r.problem === 'Closed' ? 'closed' : 'na'
-                          }`}
-                        >
-                          {r.problem}
-                        </span>
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          className="row-update-btn"
-                          onClick={() => {
-                            setUpdateError('');
-                            setEditingRow(r);
-                          }}
-                        >
-                          <Pencil aria-hidden="true" />
-                          Update
-                        </button>
-                      </td>
-                    </tr>
-                  );
+                        <td className="action-cell">
+                          <div>{r.action || 'Belum tercatat'}</div>
+                          {savedUpdate && (
+                            <div className="action-updated-meta">
+                              <span className="action-updated-tag">Diperbarui</span>
+                              {savedUpdate.note && (
+                                <span className="action-updated-note">{savedUpdate.note}</span>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td>{r.category}</td>
+                        <td>
+                          <span
+                            className={`badge ${
+                              r.po === 'Need PO' ? 'po' : r.po === 'No Need PO' ? 'nopo' : 'na'
+                            }`}
+                          >
+                            {r.po}
+                          </span>
+                        </td>
+                        <td>
+                          <span
+                            className={`badge ${
+                              r.actionStatus === 'Open'
+                                ? 'open'
+                                : r.actionStatus === 'Closed'
+                                  ? 'closed'
+                                  : 'na'
+                            }`}
+                          >
+                            {r.actionStatus}
+                          </span>
+                        </td>
+                        <td>
+                          <span
+                            className={`badge ${
+                              r.problem === 'Open'
+                                ? 'open'
+                                : r.problem === 'Closed'
+                                  ? 'closed'
+                                  : 'na'
+                            }`}
+                          >
+                            {r.problem}
+                          </span>
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="row-update-btn"
+                            onClick={() => {
+                              setUpdateError('');
+                              setEditingRow(r);
+                            }}
+                          >
+                            <Pencil aria-hidden="true" />
+                            Update
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  });
                 })
               ) : (
                 <tr>
