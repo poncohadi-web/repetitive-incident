@@ -15,6 +15,7 @@ import { AreaDetailModal } from './components/AreaDetailModal';
 import { QuarterChart } from './components/Charts';
 import { InfranexiaLogo } from './components/InfranexiaLogo';
 import { RecordMap } from './components/RecordMap';
+import { TotalRecordModal } from './components/TotalRecordModal';
 import {
   INITIAL_ROWS,
   IncidentRow,
@@ -67,10 +68,10 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [editingRow, setEditingRow] = useState<IncidentRow | null>(null);
   const [selectedAreaDetail, setSelectedAreaDetail] = useState<string | null>(null);
+  const [showTotalRecordModal, setShowTotalRecordModal] = useState(false);
   const [isSavingUpdate, setIsSavingUpdate] = useState(false);
   const [updateError, setUpdateError] = useState('');
   const [tableNotice, setTableNotice] = useState('');
-  const [hasUploadedFile, setHasUploadedFile] = useState(false);
 
   const rows = useMemo(
     () =>
@@ -91,21 +92,10 @@ export default function App() {
 
   const totalRecordDisplay = useMemo(() => countUniqueSegments(rows), [rows]);
 
-  const filterExplanation = useMemo(() => {
-    const topInc = rows.length ? Math.max(...rows.map((r) => r.inc)) : 0;
-    const poRows = rows.filter((r) => r.po !== 'Belum tercatat');
-    const pct = poRows.length
-      ? Math.round((poRows.filter((r) => r.po === 'Need PO').length / poRows.length) * 100)
-      : 0;
-    return `Filter mengubah analisis baris terpetakan di bawah; KPI sumber ${totalRecordDisplay} segmen unik / ${topInc} / ${pct}% ${
-      hasUploadedFile ? 'mengacu pada file terbaru.' : 'tetap sebagai acuan keseluruhan.'
-    }`;
-  }, [rows, totalRecordDisplay, hasUploadedFile]);
-
   // Filters & search/sort
   const [areaFilter, setAreaFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  const [sortOrder, setSortOrder] = useState<'high' | 'low' | 'name'>('high');
+  const [sortOrder, setSortOrder] = useState<'high' | 'low'>('high');
 
   // Upload state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -114,7 +104,7 @@ export default function App() {
     text: string;
     type: '' | 'success' | 'error';
   }>({
-    text: 'Data saat ini tetap tampil hingga file baru berhasil diproses. Gunakan sheet “List Segment_ALL” dengan kolom AREA, REGIONAL, SEGMENT A, # INC 2026, dan data kuartal.',
+    text: '',
     type: '',
   });
   const [isProcessing, setIsProcessing] = useState(false);
@@ -284,11 +274,9 @@ export default function App() {
 
     const list = [...groups.values()];
     list.sort((a, b) =>
-      sortOrder === 'name'
-        ? a.segment.localeCompare(b.segment, 'id')
-        : sortOrder === 'low'
-          ? a.inc - b.inc || a.segment.localeCompare(b.segment, 'id')
-          : b.inc - a.inc || a.segment.localeCompare(b.segment, 'id')
+      sortOrder === 'low'
+        ? a.inc - b.inc || a.segment.localeCompare(b.segment, 'id')
+        : b.inc - a.inc || a.segment.localeCompare(b.segment, 'id')
     );
     return list;
   }, [filteredRows, sortOrder]);
@@ -341,7 +329,6 @@ export default function App() {
       setSearchQuery('');
       setSortOrder('high');
 
-      setHasUploadedFile(true);
       const uniqueCount = countUniqueSegments(incoming);
       setUploadState({
         text: `Berhasil memuat ${incoming.length} baris (${uniqueCount} segmen unik) dari ${selectedFile.name}. Dashboard telah diperbarui.`,
@@ -442,11 +429,6 @@ export default function App() {
     }
   };
 
-  const savedOverrideCount = useMemo(
-    () => baseRows.filter((r) => Boolean(savedUpdates[r.rowKey])).length,
-    [baseRows, savedUpdates]
-  );
-
   const handleDownloadExcel = () => {
     try {
       const filename = exportActionPlanToExcel(rows, savedUpdates);
@@ -484,12 +466,16 @@ export default function App() {
           <div className="kpi-label">
             TOTAL RECORD <Layers3 aria-hidden="true" />
           </div>
-          <div className="kpi-value" id="total-record">
+          <button
+            type="button"
+            className="kpi-value kpi-value-btn"
+            id="total-record"
+            title="Klik untuk melihat semua segmen"
+            aria-label={`Total ${totalRecordDisplay} segmen unik. Klik untuk melihat semua segmen.`}
+            onClick={() => setShowTotalRecordModal(true)}
+          >
             {totalRecordDisplay}
-          </div>
-          <p className="kpi-note">
-            Total record unik pada <b>List Segment_ALL</b> (tanpa pengulangan segmen)
-          </p>
+          </button>
         </article>
 
         <article className="card" style={{ ['--accent' as string]: '#49d5d0' }}>
@@ -598,14 +584,16 @@ export default function App() {
             Proses &amp; perbarui dashboard
           </button>
         </div>
-        <p
-          id="upload-message"
-          className={`upload-message ${uploadState.type}`}
-          role="status"
-          aria-live="polite"
-        >
-          {uploadState.text}
-        </p>
+        {uploadState.text && (
+          <p
+            id="upload-message"
+            className={`upload-message ${uploadState.type}`}
+            role="status"
+            aria-live="polite"
+          >
+            {uploadState.text}
+          </p>
+        )}
       </section>
 
       <section className="panel filters" aria-labelledby="filter-title">
@@ -635,9 +623,6 @@ export default function App() {
           })}
         </div>
         <div className="filter-foot">
-          <span>
-            <span id="filter-explanation">{filterExplanation}</span>
-          </span>
           <span id="filter-summary">
             <strong>{filteredRows.length}</strong> baris ditampilkan
           </span>
@@ -647,21 +632,13 @@ export default function App() {
       <section className="grid2" aria-label="Tren dan ranking">
         <article className="panel">
           <h2>Jejak repetitive per kuartal</h2>
-          <p className="panel-sub">
-            Jumlah segmen unik terpetakan dengan penanda YES pada setiap kuartal
-          </p>
           <div className="chart-box">
             <QuarterChart counts={quarterCounts} />
-          </div>
-          <div className="legend-note">
-            Q4 mengacu pada kolom Q4 dalam spreadsheet. Satu segmen dapat muncul di beberapa
-            kuartal.
           </div>
         </article>
 
         <article className="panel">
           <h2>Ranking segmen</h2>
-          <p className="panel-sub">Nilai # INC 2026 tertinggi · segmen unik</p>
           <div id="ranking" className="rank-list">
             {rankedSegments.length ? (
               rankedSegments.map((r, i) => {
@@ -697,10 +674,6 @@ export default function App() {
         <div className="table-head">
           <div>
             <h2 id="priority-title">Daftar prioritas incident</h2>
-            <p className="panel-sub">
-              Diurutkan menurut jumlah incident; beberapa action plan dapat merujuk ke segmen yang
-              sama.
-            </p>
           </div>
           <div className="right">
             <input
@@ -715,11 +688,10 @@ export default function App() {
               id="sort-select"
               aria-label="Urutkan daftar"
               value={sortOrder}
-              onChange={(e) => setSortOrder(e.target.value as 'high' | 'low' | 'name')}
+              onChange={(e) => setSortOrder(e.target.value as 'high' | 'low')}
             >
               <option value="high">Incident tertinggi</option>
               <option value="low">Incident terendah</option>
-              <option value="name">Nama segmen A–Z</option>
             </select>
             <button
               type="button"
@@ -908,18 +880,13 @@ export default function App() {
             </tbody>
           </table>
         </div>
-        <div id="table-bottom" className="table-bottom table-bottom-flex">
-          <span>
-            Menampilkan {filteredRows.length} baris action plan dari {rows.length} baris terpetakan ·{' '}
-            {uniqueSegments.length} segmen unik sesuai filter
-            {savedOverrideCount > 0 ? ` · ${savedOverrideCount} action plan diperbarui` : ''}.
-          </span>
-          {tableNotice && (
+        {tableNotice && (
+          <div id="table-bottom" className="table-bottom table-bottom-flex">
             <span className="table-notice" role="status" aria-live="polite">
               {tableNotice}
             </span>
-          )}
-        </div>
+          </div>
+        )}
       </section>
 
       <footer id="source-footer">Created by Phone-Chowe 2026</footer>
@@ -942,6 +909,12 @@ export default function App() {
         rows={rows}
         savedUpdates={savedUpdates}
         onClose={() => setSelectedAreaDetail(null)}
+      />
+
+      <TotalRecordModal
+        open={showTotalRecordModal}
+        rows={rows}
+        onClose={() => setShowTotalRecordModal(false)}
       />
     </main>
   );
