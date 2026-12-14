@@ -184,7 +184,7 @@ export default function App() {
     };
   }, []);
 
-  // Total incidents per Area 1..4 (deduplicating repeated segments)
+  // Unique segment count per Area 1..4 (deduplicating repeated segments)
   const areaIncidentStats = useMemo(() => {
     const areas = ['AREA 1', 'AREA 2', 'AREA 3', 'AREA 4'];
     return areas.map((area) => {
@@ -199,12 +199,12 @@ export default function App() {
         }
       }
       const uniqueAreaRows = [...uniqueAreaMap.values()];
-      const totalInc = uniqueAreaRows.reduce((sum, r) => sum + r.inc, 0);
+      const segmentCount = uniqueAreaRows.length;
       const regionals = [...new Set(uniqueAreaRows.map((r) => r.regional))].sort((a, b) =>
         a.localeCompare(b, 'id')
       );
 
-      return { area, totalInc, hasData: uniqueAreaRows.length > 0, regionals };
+      return { area, segmentCount, hasData: segmentCount > 0, regionals };
     });
   }, [rows]);
 
@@ -487,7 +487,7 @@ export default function App() {
             className="top-area-list"
             aria-label="Total gangguan yang terjadi untuk Area 1 sampai Area 4"
           >
-            {areaIncidentStats.map(({ area, totalInc, hasData, regionals }, i) => {
+            {areaIncidentStats.map(({ area, segmentCount, hasData, regionals }, i) => {
               const areaLabel = area.replace('AREA ', 'Area ');
               const areaUpper = area.trim().toUpperCase();
               const areaColorClass =
@@ -524,7 +524,7 @@ export default function App() {
                   }
                   aria-label={
                     hasData
-                      ? `${areaLabel}: ${totalInc.toLocaleString('id-ID')} total gangguan. Klik untuk melihat rincian.`
+                      ? `${areaLabel}: ${segmentCount.toLocaleString('id-ID')} ruas segmen. Klik untuk melihat rincian.`
                       : `${areaLabel}: tidak ada data`
                   }
                 >
@@ -536,7 +536,7 @@ export default function App() {
                       className="top-area-count"
                       id={i === 0 ? 'top-incident' : undefined}
                     >
-                      {hasData ? totalInc.toLocaleString('id-ID') : '—'}
+                      {hasData ? segmentCount.toLocaleString('id-ID') : '—'}
                     </strong>
                   </div>
                   <span className="top-detail" id={i === 0 ? 'top-detail' : undefined}>
